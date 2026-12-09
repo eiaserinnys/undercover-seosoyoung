@@ -74,6 +74,12 @@ describe("configuration", () => {
   it("requires an OpenAI API key for translation without blocking the Discord collector", () => {
     delete process.env.OPENAI_API_KEY;
     delete process.env.CODEX_CLI_PATH;
+    delete process.env.UNDERCOVER_APP_BASE_URL;
+    delete process.env.UNDERCOVER_CORKSHEET_SSO_START_URL;
+    process.env.DISCORD_MOCK_MODE = "true";
+    process.env.UNDERCOVER_SESSION_SECRET = "test-secret-with-enough-entropy";
+    process.env.SLACK_CLIENT_ID = "123.456";
+    process.env.SLACK_CLIENT_SECRET = "client-secret";
 
     const config = loadConfig(process.cwd());
 
