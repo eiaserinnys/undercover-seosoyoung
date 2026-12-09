@@ -2,12 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { AppConfig } from "../src/server/config.js";
 import { AppDatabase, buildDiscordDeeplink } from "../src/server/database.js";
 import { MessageEventHub } from "../src/server/messageEvents.js";
-import { existsSync } from "node:fs";
 import {
-  CodexCliTranslationClient,
+  OpenAITranslationClient,
   createTranslationService,
-  type CodexProcessRunner,
-  type ProcessRunRequest,
   type TranslationClient
 } from "../src/server/translation.js";
 import type { DiscordMessageRecord } from "../src/shared/types.js";
@@ -68,74 +65,95 @@ describe("translation service", () => {
     db.close();
   });
 
-  it("runs an isolated Codex ephemeral turn through the configured binary and stdin", async () => {
-    let request: ProcessRunRequest | null = null;
-    let workingDirectory = "";
-    const runner: CodexProcessRunner = {
-      async run(next) {
-        request = next;
-        workingDirectory = next.cwd;
-        expect(existsSync(next.cwd)).toBe(true);
-        return {
-          exitCode: 0,
-          stdout: codexEvents("안녕"),
-          stderr: ""
-        };
-      },
-      async stop() {}
-    };
-    const client = new CodexCliTranslationClient("/configured/codex", "gpt-5.6-luna", runner);
+  it("sends a Responses API request and stores the translation", async () => {
+    const db = new AppDatabase(":memory:");
+    const events = new MessageEventHub();
+    const payloads: string[] = [];
+    events.subscribe((payload) => payloads.push(payload.message.messageId));
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const fakeFetch = (async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      return jsonResponse(200, completed("경고가 읽기 어렵습니다."));
+    }) as unknown as typeof fetch;
+    const client = new OpenAITranslationClient("sk-test-key", "gpt-test-model", fakeFetch);
+    const service = createTranslationService(config(), db, events, client);
 
-    const result = await client.translateToKorean({ messageId: "m-1", content: "hi there" });
+    service.handleMessageChange(db.upsertMessage(message()));
+    await eventually(() => {
+      expect(db.getMessage("message-1")).toMatchObject({
+        translationKo: "경고가 읽기 어렵습니다.",
+        translationStatus: "translated"
+      });
+    });
 
-    expect(result).toEqual({ detectedLanguage: "und", translationKo: "안녕" });
-    expect(request).not.toBeNull();
-    expect(request!.command).toBe("/configured/codex");
-    expect(request!.args).toEqual([
-      "exec",
-      "--ephemeral",
-      "--ignore-user-config",
-      "--ignore-rules",
-      "--skip-git-repo-check",
-      "--sandbox",
-      "read-only",
-      "--model",
-      "gpt-5.6-luna",
-      "-c",
-      'model_reasoning_effort="low"',
-      "--json",
-      "-C",
-      workingDirectory,
-      "-"
-    ]);
-    expect(request!.stdin).toContain("hi there");
-    expect(request!.args.join(" ")).not.toContain("hi there");
-    expect(request!.env.OPENAI_API_KEY).toBeUndefined();
-    expect(request!.env.SLACK_BOT_TOKEN).toBeUndefined();
-    expect(existsSync(workingDirectory)).toBe(false);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("https://api.openai.com/v1/responses");
+    expect((calls[0].init.headers as Record<string, string>).authorization).toBe("Bearer sk-test-key");
+    const body = JSON.parse(String(calls[0].init.body));
+    expect(body).toMatchObject({
+      model: "gpt-test-model",
+      store: false,
+      max_output_tokens: 8000,
+      reasoning: { effort: "low" }
+    });
+    expect(body.input).toContain("The warning is hard to read.");
+    expect(payloads).toContain("message-1");
+    await service.stop();
+    db.close();
   });
 
   it.each([
-    ["turn.failed", '{"type":"turn.failed","error":{"message":"nope"}}'],
-    ["error", '{"type":"error","message":"nope"}'],
-    ["tool execution", '{"type":"item.completed","item":{"type":"command_execution","command":"pwd"}}']
-  ])("rejects %s even when an agent message was emitted", async (_label, forbiddenEvent) => {
-    const runner = fakeRunner([
-      '{"type":"turn.started"}',
-      '{"type":"item.completed","item":{"type":"agent_message","text":"안녕"}}',
-      forbiddenEvent,
-      '{"type":"turn.completed"}'
-    ].join("\n"));
-    const client = new CodexCliTranslationClient("/configured/codex", "gpt-5.6-luna", runner);
+    ["HTTP 429", 429, { error: { message: "Rate limit reached" } }, "429"],
+    ["incomplete status", 200, { status: "incomplete", output_text: "" }, "incomplete"]
+  ])("keeps the message pending when OpenAI returns %s", async (_label, status, payload, expectedText) => {
+    const db = new AppDatabase(":memory:");
+    const events = new MessageEventHub();
+    const fakeFetch = (async () => jsonResponse(status, payload)) as unknown as typeof fetch;
+    const client = new OpenAITranslationClient("sk-secret-value", "gpt-test-model", fakeFetch);
+    const service = createTranslationService(config(), db, events, client);
 
-    await expect(client.translateToKorean({ messageId: "m-1", content: "hello" })).rejects.toThrow();
+    service.handleMessageChange(db.upsertMessage(message()));
+    await eventually(() => {
+      const stored = db.getMessage("message-1");
+      expect(stored?.translationStatus).toBe("pending");
+      expect(stored?.translationError).toContain(expectedText);
+    });
+
+    const stored = db.getMessage("message-1");
+    expect(stored?.translationError).not.toContain("sk-secret-value");
+    if (status === 429) expect(stored?.translationError).toContain("Rate limit reached");
+    await service.stop();
+    db.close();
   });
 
-  it("requires a completed turn and a non-empty final agent message", async () => {
-    const runner = fakeRunner('{"type":"item.completed","item":{"type":"agent_message","text":"안녕"}}');
-    const client = new CodexCliTranslationClient("/configured/codex", "gpt-5.6-luna", runner);
+  it("translates live pending messages left in the database on start and ignores deleted ones", async () => {
+    const db = new AppDatabase(":memory:");
+    const events = new MessageEventHub();
+    db.upsertMessage(message());
+    db.upsertMessage(message({ messageId: "message-2", contentOriginal: "Another old message." }));
+    db.markDeleted({
+      guildId: "guild-1",
+      channelId: "channel-1",
+      threadId: null,
+      messageId: "message-2",
+      deletedAt: "2026-07-08T08:00:00.000Z"
+    });
+    const translatedIds: string[] = [];
+    const fakeFetch = (async (_url: string, init: RequestInit) => {
+      translatedIds.push(JSON.parse(JSON.parse(String(init.body)).input).messageId);
+      return jsonResponse(200, completed("번역문"));
+    }) as unknown as typeof fetch;
+    const service = createTranslationService(config(), db, events, new OpenAITranslationClient("sk-test", "m", fakeFetch));
 
-    await expect(client.translateToKorean({ messageId: "m-1", content: "hello" })).rejects.toThrow("turn.completed");
+    service.start();
+    await eventually(() => {
+      expect(db.getMessage("message-1")?.translationStatus).toBe("translated");
+    });
+
+    expect(translatedIds).toEqual(["message-1"]);
+    expect(db.getMessage("message-2")?.translationStatus).toBe("pending");
+    await service.stop();
+    db.close();
   });
 
   it("skips Korean messages without calling OpenAI", async () => {
@@ -191,8 +209,8 @@ function config(): AppConfig {
       stateCookieName: "undercover_oauth_state"
     },
     translation: {
-      cliPath: "/configured/codex",
-      model: "gpt-5.6-luna",
+      apiKey: "sk-test-key",
+      model: "gpt-test-model",
       configErrors: []
     },
     slackRelay: {
@@ -207,22 +225,12 @@ function config(): AppConfig {
   };
 }
 
-function codexEvents(text: string): string {
-  return [
-    '{"type":"thread.started","thread_id":"thread-1"}',
-    '{"type":"turn.started"}',
-    JSON.stringify({ type: "item.completed", item: { type: "agent_message", text } }),
-    '{"type":"turn.completed","usage":{}}'
-  ].join("\n");
+function completed(text: string): Record<string, unknown> {
+  return { status: "completed", output: [{ type: "message", content: [{ type: "output_text", text }] }] };
 }
 
-function fakeRunner(stdout: string): CodexProcessRunner {
-  return {
-    async run() {
-      return { exitCode: 0, stdout, stderr: "" };
-    },
-    async stop() {}
-  };
+function jsonResponse(status: number, payload: unknown): Response {
+  return new Response(JSON.stringify(payload), { status, headers: { "content-type": "application/json" } });
 }
 
 async function eventually(assertion: () => void): Promise<void> {
