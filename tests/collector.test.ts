@@ -27,9 +27,9 @@ const config: AppConfig = {
     stateCookieName: "undercover_oauth_state"
   },
   translation: {
-    cliPath: null,
-    model: "gpt-5.6-luna",
-    configErrors: ["CODEX_CLI_PATH is required"]
+    apiKey: null,
+    model: "gpt-6-luna",
+    configErrors: ["OPENAI_API_KEY is required"]
   },
   slackRelay: {
     enabled: false,

@@ -43,7 +43,8 @@ pnpm dev
 - `DISCORD_MOCK_MODE`: `true`면 Gateway 연결 없이 seed 메시지 사용
 - `DISCORD_GUILD_ALLOWLIST`: 쉼표 구분 guild id
 - `DISCORD_CHANNEL_ALLOWLIST`: 쉼표 구분 channel id
-- `CODEX_CLI_PATH`: 번역에 사용할 Codex CLI 실행 파일의 절대 경로. 번역 모델은 `gpt-5.6-luna`로 고정
+- `OPENAI_API_KEY`: 번역에 사용할 OpenAI API 키. 비어 있으면 번역만 꺼지고 수집과 대시보드는 계속 동작
+- `OPENAI_TRANSLATE_MODEL`: 번역 모델. 기본 `gpt-6-luna`
 - `UNDERCOVER_SLACK_RELAY_ENABLED`: `true`일 때만 Slack 중계 활성화
 - `UNDERCOVER_SLACK_RELAY_CHANNEL_ID`: 중계 대상 채널. 운영값 `C0C291S3YFM`
 - `UNDERCOVER_SLACK_RELAY_BOT_USER_ID`: `auth.test`로 일치 여부를 확인할 봇 ID. 운영값 `U0A8XJZ6Q5S`
@@ -74,7 +75,7 @@ pnpm dev
 
 메시지 저장 시 `content_hash`를 함께 저장합니다. 원문이 바뀌지 않은 messageUpdate는 기존 번역을 보존하고, 원문이 바뀐 경우에만 `translation_status=pending`으로 되돌려 재번역합니다.
 
-신규·수정 이벤트의 번역은 격리된 Codex `exec --ephemeral` 프로세스가 담당합니다. 임시 작업 디렉터리, 읽기 전용 sandbox, 제한된 환경변수를 사용하며 source는 stdin으로만 전달합니다. 배포 시작 시 과거 `pending` 행을 일괄 재번역하지 않습니다. 번역 실패는 해당 행에 남겨 재시도하고 Discord 수집은 계속됩니다.
+신규·수정 이벤트의 번역은 OpenAI Responses API(`store: false`, reasoning effort `low`, 60초 제한)를 동기 호출해 처리합니다. 서비스가 시작되면 DB에 `pending`으로 남은 살아 있는 메시지(최대 100건)도 번역 큐에 넣습니다. 번역 실패는 해당 행의 `translation_error`에 상태 코드와 오류 문구로 남기고 30초 뒤 재시도하며 Discord 수집은 계속됩니다.
 
 기존 SQLite 파일은 앱 시작 시 다음 컬럼을 자동 추가합니다.
 
@@ -210,7 +211,8 @@ DISCORD_GUILD_ALLOWLIST=
 DISCORD_CHANNEL_ALLOWLIST=
 DISCORD_CLIENT_ID=
 
-CODEX_CLI_PATH=
+OPENAI_API_KEY=
+OPENAI_TRANSLATE_MODEL=gpt-6-luna
 
 UNDERCOVER_SLACK_RELAY_ENABLED=false
 UNDERCOVER_SLACK_RELAY_CHANNEL_ID=C0C291S3YFM

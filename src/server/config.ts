@@ -34,7 +34,7 @@ export interface SlackAuthConfig {
 }
 
 export interface TranslationConfig {
-  cliPath: string | null;
+  apiKey: string | null;
   model: string;
   configErrors: string[];
 }
@@ -51,7 +51,7 @@ export interface SlackRelayConfig {
 const REQUIRED_GATEWAY_INTENTS = ["Guilds", "GuildMessages", "MessageContent"];
 const REQUIRED_BOT_PERMISSIONS = ["View Channels", "Read Message History"];
 const DISALLOWED_BOT_PERMISSIONS = ["Send Messages", "Manage Messages", "Use Webhooks"];
-const DEFAULT_TRANSLATION_MODEL = "gpt-5.6-luna";
+const DEFAULT_TRANSLATION_MODEL = "gpt-6-luna";
 const DEFAULT_SLACK_ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024;
 
 function loadDotEnvFile(path: string): void {
@@ -191,11 +191,11 @@ function loadSlackAuthConfig(appBaseUrl: string): SlackAuthConfig {
 }
 
 function loadTranslationConfig(): TranslationConfig {
-  const cliPath = readOptionalEnv("CODEX_CLI_PATH");
+  const apiKey = readOptionalEnv("OPENAI_API_KEY");
   return {
-    cliPath,
-    model: DEFAULT_TRANSLATION_MODEL,
-    configErrors: cliPath ? [] : ["CODEX_CLI_PATH is required"]
+    apiKey,
+    model: readOptionalEnv("OPENAI_TRANSLATE_MODEL") ?? DEFAULT_TRANSLATION_MODEL,
+    configErrors: apiKey ? [] : ["OPENAI_API_KEY is required"]
   };
 }
 
